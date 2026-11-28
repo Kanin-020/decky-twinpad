@@ -271,6 +271,11 @@ function Content() {
             {status.running ? "Servidor activo" : "Servidor detenido"}
           </div>
         </PanelSectionRow>
+        <PanelSectionRow>
+          <ButtonItem layout="below" disabled={!status.running || busy} onClick={onRegenerate}>
+            Regenerar QR
+          </ButtonItem>
+        </PanelSectionRow>
         {status.running && status.svg ? (
           <PanelSectionRow>
             <div
@@ -297,11 +302,6 @@ function Content() {
             </div>
           </PanelSectionRow>
         ) : null}
-        <PanelSectionRow>
-          <ButtonItem layout="below" disabled={!status.running || busy} onClick={onRegenerate}>
-            Regenerar QR
-          </ButtonItem>
-        </PanelSectionRow>
       </PanelSection>
 
       <PanelSection title="URI de vinculación">
