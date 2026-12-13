@@ -15,6 +15,15 @@ permite operarla sin salir de Game Mode:
 - «Detener servidor» (parada con gracia, W4) y «Arrancar servidor».
 - «Iniciar servidor al arrancar el equipo» (autoarranque, W5).
 
+## Idiomas
+
+El panel habla español e inglés. Los textos están en `src/i18n.ts` y el
+idioma se elige una vez al cargar, con el locale del cliente de Steam
+(`navigator.language`): si empieza por `es` se usa español; si no, inglés.
+Los errores propios del backend (`main.py`) llegan al panel con un campo
+`code` que se traduce; el campo `error` sigue siendo el texto de respaldo y
+lo usan los errores que devuelve el Servidor PC.
+
 ## Por qué no hay canal nuevo
 
 El plugin **no** define protocolo propio: consume la superficie local ya
@@ -45,6 +54,11 @@ cp -r . ~/homebrew/plugins/twinpad
 
 y recarga Decky (`Ajustes → Decky → Recargar`). El plugin aparece como
 «Twinpad» en el QAM.
+
+La versión que declara el ZIP es la del tag de la release: el workflow la
+estampa en `package.json` al empaquetar. Así el gestor de plugins y
+DeckyHub ven la misma versión que el tag (antes el ZIP de v0.4.0 se
+instalaba como 0.2.0).
 
 ## Variables de entorno (host)
 

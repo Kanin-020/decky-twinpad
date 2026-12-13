@@ -52,6 +52,12 @@ jobs:
             exit 1
           fi
 
+          # El ZIP declara la versión del tag, no la que quedó en el repo:
+          # DeckyHub compara por la versión instalada y la release v0.4.0 se
+          # instalaba como 0.2.0 (issue de la store).
+          node -e 'const fs = require("fs"); const p = JSON.parse(fs.readFileSync("package.json", "utf8")); p.version = process.argv[1]; fs.writeFileSync("package.json", JSON.stringify(p, null, 2) + "\n");' "$version"
+          node -e 'if (JSON.parse(require("fs").readFileSync("package.json", "utf8")).version !== process.argv[1]) { console.error("version stamp failed"); process.exit(1); }' "$version"
+
           stage="dist/Twinpad"
           rm -rf "$stage"
           mkdir -p "$stage/dist"

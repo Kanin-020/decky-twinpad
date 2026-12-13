@@ -17,6 +17,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -25,7 +26,24 @@ from pathlib import Path
 import decky
 
 # Puerto local de la página de gestión (SPEC-010 §2: 8430 por defecto).
-LOCAL_PORT = int(os.environ.get("TWINPAD_LOCAL_PORT", "8430"))
+DEFAULT_LOCAL_PORT = 8430
+
+
+def _local_port() -> int:
+    """Puerto de la interfaz local, ignorando un valor inválido.
+
+    POR QUÉ: un `TWINPAD_LOCAL_PORT` mal escrito no debe impedir que cargue el
+    plugin; se vuelve al puerto de la SPEC.
+    """
+    raw = os.environ.get("TWINPAD_LOCAL_PORT", "").strip()
+    try:
+        port = int(raw)
+    except ValueError:
+        return DEFAULT_LOCAL_PORT
+    return port if 0 < port < 65536 else DEFAULT_LOCAL_PORT
+
+
+LOCAL_PORT = _local_port()
 LOCAL_HOST = "127.0.0.1"
 
 # Presupuesto por petición: la página es local y responde en milisegundos;
@@ -275,9 +293,16 @@ class Plugin:
             decky.logger.info(f"Twinpad: /stop sin respuesta ({error})")
         for _ in range(20):
             if not await asyncio.to_thread(self._is_up):
+                self._process = None
                 return {"ok": True, "running": False}
             await asyncio.sleep(0.25)
-        return {"ok": False, "running": True, "error": "El servidor sigue en ejecución."}
+        # `code` es lo que traduce el panel (es/en); `error` queda de respaldo.
+        return {
+            "ok": False,
+            "running": True,
+            "code": "stop_timeout",
+            "error": "El servidor sigue en ejecución.",
+        }
 
     async def start_server(self) -> dict:
         """Arranca el binario del servidor si el puerto local no responde."""
@@ -288,6 +313,7 @@ class Plugin:
             return {
                 "ok": False,
                 "running": False,
+                "code": "server_not_found",
                 "error": (
                     "No se encontró el servidor de Twinpad en este equipo. "
                     "Ábrelo una vez desde el escritorio del PC."
@@ -301,16 +327,34 @@ class Plugin:
                 start_new_session=True,
             )
         except OSError as error:
-            return {"ok": False, "running": False, "error": f"No se pudo arrancar: {error}"}
+            return {
+                "ok": False,
+                "running": False,
+                "code": "start_failed",
+                "error": f"No se pudo arrancar: {error}",
+            }
+        # El hijo se lanza con `start_new_session` y nunca se espera: sin este
+        # hilo quedaría como zombi cuando termine.
+        threading.Thread(target=self._process.wait, daemon=True).start()
         loop = asyncio.get_running_loop()
         deadline = loop.time() + START_TIMEOUT_S
         while loop.time() < deadline:
             if await asyncio.to_thread(self._is_up):
                 return {"ok": True, "running": True}
             if self._process.poll() is not None:
-                return {"ok": False, "running": False, "error": "El servidor terminó al arrancar."}
+                return {
+                    "ok": False,
+                    "running": False,
+                    "code": "start_exited",
+                    "error": "El servidor terminó al arrancar.",
+                }
             await asyncio.sleep(0.25)
-        return {"ok": False, "running": False, "error": "El servidor no respondió a tiempo."}
+        return {
+            "ok": False,
+            "running": False,
+            "code": "start_timeout",
+            "error": "El servidor no respondió a tiempo.",
+        }
 
     async def set_autostart(self, enabled: bool) -> dict:
         """W5: instala/elimina el desktop entry (idempotente, E5 con error)."""

@@ -7,6 +7,7 @@ import {
 } from "@decky/ui";
 import { callable, definePlugin, toaster } from "@decky/api";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { t, type MessageKey } from "./i18n";
 
 /**
  * Panel de Twinpad en el Quick Access Menu.
@@ -15,6 +16,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
  * sin inventar contrato — todo lo que muestra viene de `GET /` y `GET /qr`
  * del puerto loopback 8430; las acciones son `GET /qr/rotate` y `GET /stop`.
  * El arranque y el autoarranque los resuelve el backend del plugin.
+ *
+ * Los textos salen de `i18n.ts` (es/en); los errores propios del backend
+ * llegan con `code` y se traducen aquí.
  */
 
 type VideoConfig = { width: number; height: number; bitrate_kbps: number };
@@ -34,7 +38,22 @@ type Status = {
 };
 
 type QrPayload = { ok: boolean; uri?: string; ttl_ms?: number; svg?: string; error?: string };
-type ActionResult = { ok: boolean; running?: boolean; enabled?: boolean; error?: string };
+type ActionResult = {
+  ok: boolean;
+  running?: boolean;
+  enabled?: boolean;
+  code?: string;
+  error?: string;
+};
+
+/** `code` del backend → clave de traducción (el texto del backend es respaldo). */
+const ERROR_MESSAGES: Record<string, MessageKey> = {
+  server_not_found: "errServerNotFound",
+  start_failed: "errStartFailed",
+  start_exited: "errStartExited",
+  start_timeout: "errStartTimeout",
+  stop_timeout: "errStopTimeout",
+};
 
 const getStatus = callable<[], Status>("get_status");
 const regenerateQr = callable<[], QrPayload>("regenerate_qr");
@@ -62,10 +81,12 @@ const EMPTY: Status = {
 
 function svgDataUrl(svg: string): string {
   const bytes = new TextEncoder().encode(svg);
+  // Por bloques: concatenar byte a byte es cuadrático con un QR grande.
+  const CHUNK = 0x8000;
   let binary = "";
-  bytes.forEach((byte) => {
-    binary += String.fromCharCode(byte);
-  });
+  for (let index = 0; index < bytes.length; index += CHUNK) {
+    binary += String.fromCharCode(...bytes.subarray(index, index + CHUNK));
+  }
   return `data:image/svg+xml;base64,${btoa(binary)}`;
 }
 
@@ -95,6 +116,13 @@ function mmss(ms: number): string {
   return `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
+/** Texto del aviso: mensaje traducido del `code`, o el que dio el backend. */
+function errorText(result: ActionResult, fallback: MessageKey): string {
+  const key = result.code ? ERROR_MESSAGES[result.code] : undefined;
+  if (key) return t(key);
+  return result.error ?? t(fallback);
+}
+
 /**
  * Contenedor que ya está desplazado: el panel de Decky no es scrollable por sí
  * mismo, Steam envuelve el contenido del plugin en un ancestro con scroll
@@ -119,6 +147,7 @@ function Content() {
   const [remaining, setRemaining] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const deadlineRef = useRef<number | null>(null);
+  const uriRef = useRef<string | null>(null);
   const contentRef = useRef<HTMLDivElement>(null);
 
   // El QAM conserva el foco en el panel al desplazarse. Sin esto, D-pad arriba
@@ -141,28 +170,43 @@ function Content() {
     return () => root.removeEventListener("keydown", onKeyDown, true);
   }, []);
 
+  /** Apaga el contador sin tocar el resto del estado. */
+  const clearCountdown = useCallback(() => {
+    deadlineRef.current = null;
+    uriRef.current = null;
+    setDeadline(null);
+    setRemaining(null);
+  }, []);
+
   const refresh = useCallback(async () => {
+    let next: Status;
     try {
-      const next = await getStatus();
-      setStatus(next);
-      if (next.running && typeof next.ttl_ms === "number") {
-        const at = Date.now() + next.ttl_ms;
-        deadlineRef.current = at;
-        setDeadline(at);
-        setRemaining(next.ttl_ms);
-      } else {
-        deadlineRef.current = null;
-        setDeadline(null);
-        setRemaining(null);
-      }
+      next = await getStatus();
     } catch (error) {
       console.warn("Twinpad: no se pudo leer el estado", error);
-      // D6: tras fallo no se reconsulta en cada tick; se pospone la siguiente lectura.
-      deadlineRef.current = Date.now() + POLL_MS;
-      setDeadline(deadlineRef.current);
-      setRemaining(POLL_MS);
+      // D6: sin lectura no hay QR vigente que contar; el sondeo de 5 s vuelve
+      // a intentarlo, así que el contador no debe seguir bajando ni reiniciarse.
+      clearCountdown();
+      return;
     }
-  }, []);
+    setStatus(next);
+    const ttl = next.running && typeof next.ttl_ms === "number" ? next.ttl_ms : null;
+    if (ttl === null) {
+      clearCountdown();
+      return;
+    }
+    // El servidor envía el TTL restante: se conserva el plazo si el token no
+    // cambió, para que el sondeo no reinicie el contador cada 5 s.
+    if (uriRef.current === next.uri && deadlineRef.current !== null) {
+      setRemaining(Math.max(0, deadlineRef.current - Date.now()));
+      return;
+    }
+    const at = Date.now() + ttl;
+    uriRef.current = next.uri;
+    deadlineRef.current = at;
+    setDeadline(at);
+    setRemaining(ttl);
+  }, [clearCountdown]);
 
   useEffect(() => {
     void refresh();
@@ -183,14 +227,22 @@ function Content() {
     return () => clearInterval(tick);
   }, [deadline, refresh]);
 
-  const run = async (label: string, action: () => Promise<ActionResult>) => {
+  const run = async (
+    label: MessageKey,
+    action: () => Promise<ActionResult>,
+    fallback: MessageKey,
+  ) => {
     setBusy(true);
     try {
       const result = await action();
       if (!result.ok) {
-        toaster.toast({ title: `Twinpad — ${label}`, body: result.error ?? "Operación fallida." });
+        toaster.toast({ title: `Twinpad — ${t(label)}`, body: errorText(result, fallback) });
       }
       await refresh();
+    } catch (error) {
+      // Una excepción del backend no debe dejar el panel sin aviso.
+      console.warn(`Twinpad: ${t(label)} falló`, error);
+      toaster.toast({ title: `Twinpad — ${t(label)}`, body: t(fallback) });
     } finally {
       setBusy(false);
     }
@@ -201,7 +253,7 @@ function Content() {
     try {
       const result = await regenerateQr();
       if (!result.ok || !result.svg || !result.uri) {
-        toaster.toast({ title: "Twinpad", body: "No se pudo regenerar el QR; se conserva el vigente." });
+        toaster.toast({ title: "Twinpad", body: t("qrRegenerateFailed") });
         return;
       }
       setStatus((current) => ({
@@ -211,12 +263,13 @@ function Content() {
         svg: result.svg ?? current.svg,
       }));
       const ttl = result.ttl_ms ?? 0;
+      uriRef.current = result.uri;
       deadlineRef.current = Date.now() + ttl;
       setDeadline(deadlineRef.current);
       setRemaining(ttl);
     } catch (error) {
       console.warn("Twinpad: regenerar QR falló", error);
-      toaster.toast({ title: "Twinpad", body: "No se pudo regenerar el QR; se conserva el vigente." });
+      toaster.toast({ title: "Twinpad", body: t("qrRegenerateFailed") });
     } finally {
       setBusy(false);
     }
@@ -227,53 +280,27 @@ function Content() {
     const ok = await copyText(status.uri);
     toaster.toast({
       title: "Twinpad",
-      body: ok ? "URI copiada; pégala en la app." : "No se pudo copiar el URI.",
+      body: ok ? t("uriCopied") : t("uriCopyFailed"),
     });
   };
 
-  const onAutostart = async (enabled: boolean) => {
-    setBusy(true);
-    try {
-      const result = await setAutostart(enabled);
-      if (!result.ok) {
-        toaster.toast({
-          title: "Twinpad",
-          body: result.error ?? "No se pudo cambiar el autoarranque.",
-        });
-      }
-      await refresh();
-    } finally {
-      setBusy(false);
-    }
-  };
+  const onAutostart = (enabled: boolean) =>
+    run("actionAutostart", () => setAutostart(enabled), "fallbackAutostart");
 
-  const onVirtualPad = async (enabled: boolean) => {
-    setBusy(true);
-    try {
-      const result = await setVirtualPad(enabled);
-      if (!result.ok) {
-        toaster.toast({
-          title: "Twinpad",
-          body: result.error ?? "No se pudo cambiar el mando virtual.",
-        });
-      }
-      await refresh();
-    } finally {
-      setBusy(false);
-    }
-  };
+  const onVirtualPad = (enabled: boolean) =>
+    run("actionVirtualPad", () => setVirtualPad(enabled), "fallbackVirtualPad");
 
   return (
     <div ref={contentRef}>
-      <PanelSection title="Vinculación">
+      <PanelSection title={t("panelPairing")}>
         <PanelSectionRow>
           <div style={{ color: "rgba(255,255,255,0.6)", fontSize: "12px" }}>
-            {status.running ? "Servidor activo" : "Servidor detenido"}
+            {status.running ? t("serverActive") : t("serverStopped")}
           </div>
         </PanelSectionRow>
         <PanelSectionRow>
           <ButtonItem layout="below" disabled={!status.running || busy} onClick={onRegenerate}>
-            Regenerar QR
+            {t("regenerateQr")}
           </ButtonItem>
         </PanelSectionRow>
         {status.running && status.svg ? (
@@ -289,22 +316,22 @@ function Content() {
             >
               <img
                 src={svgDataUrl(status.svg)}
-                alt="QR de vinculación"
+                alt={t("qrAlt")}
                 style={{ width: "180px", height: "180px", imageRendering: "pixelated" }}
               />
             </div>
           </PanelSectionRow>
         ) : null}
-        {remaining !== null ? (
+        {status.running && remaining !== null ? (
           <PanelSectionRow>
             <div style={{ fontSize: "12px", color: "rgba(255,255,255,0.6)" }}>
-              Se renueva en {mmss(remaining)}
+              {t("renewIn", { time: mmss(remaining) })}
             </div>
           </PanelSectionRow>
         ) : null}
       </PanelSection>
 
-      <PanelSection title="URI de vinculación">
+      <PanelSection title={t("panelUri")}>
         <PanelSectionRow>
           <div
             style={{
@@ -317,45 +344,46 @@ function Content() {
               color: status.uri ? "#fff" : "rgba(255,255,255,0.4)",
             }}
           >
-            {status.uri ?? "— sin URI mientras el servidor está detenido —"}
+            {status.uri ?? t("uriEmpty")}
           </div>
         </PanelSectionRow>
         <PanelSectionRow>
           <ButtonItem layout="below" disabled={!status.uri || busy} onClick={onCopy}>
-            Copiar URI
+            {t("copyUri")}
           </ButtonItem>
         </PanelSectionRow>
       </PanelSection>
 
-      <PanelSection title="Estado">
+      <PanelSection title={t("panelState")}>
         <PanelSectionRow>
           <div style={{ fontSize: "12px" }}>
-            Sesiones activas: {status.sessions ?? "—"}
+            {t("sessions", { count: status.sessions ?? "—" })}
           </div>
         </PanelSectionRow>
         <PanelSectionRow>
           <div style={{ fontSize: "12px" }}>
-            Juegos compatibles: {status.games.length > 0 ? status.games.join(", ") : "—"}
+            {t("games", { games: status.games.length > 0 ? status.games.join(", ") : "—" })}
           </div>
         </PanelSectionRow>
         <PanelSectionRow>
           <div style={{ fontSize: "12px" }}>
-            Vídeo:{" "}
-            {status.video
-              ? `${status.video.width}×${status.video.height} · ${status.video.bitrate_kbps} kbps`
-              : "—"}
+            {t("video", {
+              video: status.video
+                ? `${status.video.width}×${status.video.height} · ${status.video.bitrate_kbps} kbps`
+                : "—",
+            })}
           </div>
         </PanelSectionRow>
       </PanelSection>
 
-      <PanelSection title="Mando virtual">
+      <PanelSection title={t("panelVirtualPad")}>
         <PanelSectionRow>
           <ToggleField
-            label="Mando virtual (DualSense)"
+            label={t("virtualPadLabel")}
             description={
               status.running && status.virtual_pad === null
-                ? "No se pudo leer el estado del mando virtual."
-                : "Steam lo ve como un DualSense con botón PS, touchpad y giroscopio."
+                ? t("virtualPadUnknown")
+                : t("virtualPadDesc")
             }
             checked={status.virtual_pad === true}
             disabled={!status.running || status.virtual_pad === null || busy}
@@ -364,11 +392,15 @@ function Content() {
         </PanelSectionRow>
       </PanelSection>
 
-      <PanelSection title="Control">
+      <PanelSection title={t("panelControl")}>
         {status.running ? (
           <PanelSectionRow>
-            <ButtonItem layout="below" disabled={busy} onClick={() => void run("detener", stopServer)}>
-              Detener servidor
+            <ButtonItem
+              layout="below"
+              disabled={busy}
+              onClick={() => void run("actionStop", stopServer, "fallbackStop")}
+            >
+              {t("stopServer")}
             </ButtonItem>
           </PanelSectionRow>
         ) : (
@@ -376,19 +408,19 @@ function Content() {
             <ButtonItem
               layout="below"
               disabled={busy || !status.can_start}
-              onClick={() => void run("arrancar", startServer)}
+              onClick={() => void run("actionStart", startServer, "fallbackStart")}
             >
-              {status.can_start ? "Arrancar servidor" : "Arrancar servidor (no instalado)"}
+              {status.can_start ? t("startServer") : t("startServerMissing")}
             </ButtonItem>
           </PanelSectionRow>
         )}
       </PanelSection>
 
-      <PanelSection title="Inicio">
+      <PanelSection title={t("panelStartup")}>
         <PanelSectionRow>
           <ToggleField
-            label="Iniciar servidor al arrancar el equipo"
-            description="El servidor se inicia solo al encender el equipo."
+            label={t("autostartLabel")}
+            description={t("autostartDesc")}
             checked={status.autostart}
             disabled={busy}
             onChange={(enabled: boolean) => void onAutostart(enabled)}

@@ -1,6 +1,6 @@
 {
   "name": "decky-twinpad",
-  "version": "0.2.0",
+  "version": "0.5.0",
   "description": "Twinpad en el QAM de Steam: QR de vinculación, URI copiable, estado del Servidor PC, arranque/parada y autoarranque",
   "type": "module",
   "scripts": {
