@@ -78,12 +78,6 @@ loopback-only and is not served to the LAN.
 | `TWINPAD_LOCAL_PORT` | Local interface port (8430 by default). |
 | `TWINPAD_SERVER_BIN` | Explicit path to the `twinpad-server` binary for "Start server". Without it, the path the server publishes in `~/.local/share/twinpad/server-path` at startup is used, then `$APPIMAGE`, `PATH` and `~/twinpad/target/release/`. |
 
-## Screenshots
-
-The Quick Access Menu shot is still missing. Its name and what it must show are
-in [`docs/assets/screenshots`](../../docs/assets/screenshots/README.md)
-(`decky-panel.png`).
-
 ## Known limits
 
 - **Autostart in Game Mode:** the XDG entry `autostart/twinpad-server.desktop`

@@ -80,12 +80,6 @@ gestión es loopback-only y no se sirve a la LAN.
 | `TWINPAD_LOCAL_PORT` | Puerto de la interfaz local (por defecto 8430). |
 | `TWINPAD_SERVER_BIN` | Ruta explícita del binario `twinpad-server` para «Arrancar servidor». Sin ella se usa la ruta que el servidor publica en `~/.local/share/twinpad/server-path` al arrancar, `$APPIMAGE`, `PATH` y `~/twinpad/target/release/`. |
 
-## Capturas
-
-Falta la captura del panel en el menú de acceso rápido. El nombre y lo que debe
-mostrar están en [`docs/assets/screenshots`](../../docs/assets/screenshots/README.md)
-(`decky-panel.png`).
-
 ## Límites conocidos
 
 - **Autoarranque en Game Mode:** la entrada XDG
